@@ -1,43 +1,25 @@
 // 后端通信常量与工具：被 TerminalPane / AiPanel 共用
+// 架构：server (默认 3001) 同时承担 /ws、/api/ai 与反代 Next.js (3000) —— 单端口入口
+// 浏览器始终通过当前页面所在的 host:port 访问后端，无需关心局域网/公网/tunnel 差异
 export const TOKEN =
   "7fcd45c24ce1c8106e3171c153b9255b7248c66006ca0ae05226e666829dad3d";
-export const SERVER_PORT = 3001;
 
-// 局域网/本机 host 判定：这些场景直连 SERVER_PORT，不依赖任何 tunnel
-function isLocalOrLan(host: string): boolean {
-  if (host === "localhost" || host === "127.0.0.1") return true;
-  if (host.endsWith(".local")) return true;
-  if (/^192\.168\.\d+\.\d+$/.test(host)) return true;
-  if (/^10\.\d+\.\d+\.\d+$/.test(host)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)) return true;
-  return false;
-}
-
-// URL 选择策略（避免 tunnel 死掉时本地也连不上）：
-//   1) SSR：占位返回（前端 useEffect 才用）
-//   2) 浏览器在局域网/本机访问 → 直连同 host:SERVER_PORT
-//   3) 浏览器从公网域名访问且配置了 NEXT_PUBLIC_SERVER_URL → 走 tunnel
-//   4) 公网访问但未配置 → 兜底回退到同 host:SERVER_PORT（多半被防火墙挡，但留个 fallback）
+// URL 构建：始终走相对/同源路径
+//   - SSR：占位（页面用 dynamic ssr:false，运行时只跑在浏览器）
+//   - 浏览器：基于 window.location 拼出 http(s)://host[:port] 与 ws(s)://host[:port]
 export function buildServerUrls() {
   if (typeof window === "undefined") {
     return {
-      httpBase: `http://localhost:${SERVER_PORT}`,
-      wsBase: `ws://localhost:${SERVER_PORT}`,
+      httpBase: "",
+      wsBase: "",
     };
   }
-  const host = window.location.hostname;
-  const isHttps = window.location.protocol === "https:";
-  const sameHost = {
-    httpBase: `${isHttps ? "https" : "http"}://${host}:${SERVER_PORT}`,
-    wsBase: `${isHttps ? "wss" : "ws"}://${host}:${SERVER_PORT}`,
+  const { protocol, host } = window.location;
+  const isHttps = protocol === "https:";
+  return {
+    httpBase: `${protocol}//${host}`,
+    wsBase: `${isHttps ? "wss" : "ws"}://${host}/ws`,
   };
-  if (isLocalOrLan(host)) return sameHost;
-  const explicit = process.env.NEXT_PUBLIC_SERVER_URL;
-  if (explicit) {
-    const trimmed = explicit.replace(/\/$/, "");
-    return { httpBase: trimmed, wsBase: trimmed.replace(/^http/, "ws") };
-  }
-  return sameHost;
 }
 
 export interface AiResponse {
@@ -45,14 +27,14 @@ export interface AiResponse {
   error?: string;
 }
 
-// 调用后端 /ai：复用单一接口
+// 调用后端 /api/ai：复用单一接口
 export async function runAi(
   prompt: string,
   signal?: AbortSignal,
 ): Promise<AiResponse> {
   const { httpBase } = buildServerUrls();
   try {
-    const res = await fetch(`${httpBase}/ai`, {
+    const res = await fetch(`${httpBase}/api/ai`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
